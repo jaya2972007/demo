@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Train Switch Race</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .hud {
+      width: min(960px, 96vw);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px 12px 0 0;
+      gap: 12px;
+    }
+    .hud-group {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    .stat {
+      display: flex;
+      flex-direction: column;
+    }
+    .stat-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #94a3b8;
+    }
+    .stat-value {
+      font-size: 22px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .controls-hint {
+      font-size: 13px;
+      color: #cbd5e1;
+      text-align: center;
+    }
+    .controls-hint kbd {
+      background: #334155;
+      border: 1px solid #475569;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    button#restartBtn {
+      background: #3b82f6;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+    button#restartBtn:hover {
+      background: #2563eb;
+    }
+    button#restartBtn:active {
+      transform: scale(0.97);
+    }
+    canvas {
+      width: min(960px, 96vw);
+      height: auto;
+      max-height: calc(100vh - 90px);
+      background: #0b1324;
+      border: 1px solid #334155;
+      border-top: none;
+      border-radius: 0 0 12px 12px;
+      display: block;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="hud-group">
+      <div class="stat">
+        <span class="stat-label">Score</span>
+        <span class="stat-value" id="scoreEl">0</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">Timer</span>
+        <span class="stat-value" id="timerEl">0.0s</span>
+      </div>
+    </div>
+    <div class="controls-hint">
+      Click blue junctions or press <kbd>1</kbd> / <kbd>2</kbd> to switch Short vs Long &bull; <kbd>R</kbd> Restart
+    </div>
+    <button id="restartBtn">Restart</button>
+  </div>
+  <canvas id="gameCanvas" width="960" height="500"></canvas>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('scoreEl');
+    const timerEl = document.getElementById('timerEl');
+    const restartBtn = document.getElementById('restartBtn');
+
+    const W = canvas.width;
+    const H = canvas.height;
+    const FINISH_X = 870;
+    const START_X = 70;
+
+    // Two blue junctions: each has a 'short' (straight) or 'long' (detour) setting
+    const junctions = [
+      { id: 1, x: 250, mergeX: 430, y: 155, mode: 'long', label: 'J1' },
+      { id: 2, x: 520, mergeX: 700, y: 155, mode: 'long', label: 'J2' }
+    ];
+
+    let score = 0;
+    let timer = 0;
+    let raceOver = false;
+    let winner = null;
+    let lastTime = performance.now();
+
+    const playerTrain = {
+      x: START_X,
+      y: 155,
+      baseSpeed: 135,
+      color: '#3b82f6',
+      accent: '#93c5fd',
+      angle: 0
+    };
+
+    const rivalTrain = {
+      x: START_X,
+      y: 355,
+      baseSpeed: 142,
+      color: '#ef4444',
+      accent: '#fca5a5',
+      angle: 0
+    };
+
+    function resetRace(keepScore = true) {
+      if (!keepScore) score = 0;
+      timer = 0;
+      raceOver = false;
+      winner = null;
+
+      playerTrain.x = START_X;
+      playerTrain.y = 155;
+      playerTrain.angle = 0;
+
+      rivalTrain.x = START_X;
+      rivalTrain.y = 355;
+      rivalTrain.angle = 0;
+      rivalTrain.baseSpeed = 138 + Math.random() * 14;
+
+      // Start junctions on 'long' so the player actively switches them to 'short'
+      junctions[0].mode = 'long';
+      junctions[1].mode = 'long';
+
+      scoreEl.textContent = score;
+      timerEl.textContent = '0.0s';
+    }
+
+    function toggleJunction(index) {
+      if (raceOver) return;
+      const j = junctions[index];
+      // Prevent switching while the train is already inside that junction
+      if (playerTrain.x > j.x && playerTrain.x < j.mergeX) return;
+      j.mode = j.mode === 'short' ? 'long' : 'short';
+    }
+
+    // Blue track Y position at a given X
+    function getBlueTrackY(x) {
+      for (const j of junctions) {
+        if (x >= j.x && x <= j.mergeX) {
+          if (j.mode === 'short') {
+            return j.y;
+          } else {
+            const t = (x - j.x) / (j.mergeX - j.x);
+            return j.y - Math.sin(t * Math.PI) * 75;
+          }
+        }
+      }
+      // Converge toward shared finish stripe after second junction
+      if (x > 740) {
+        const t = Math.min(1, (x - 740) / (FINISH_X - 740));
+        return 155 + t * (255 - 155);
+      }
+      return 155;
+    }
+
+    // Red track Y position at a given X
+    function getRedTrackY(x) {
+      if (x > 740) {
+        const t = Math.min(1, (x - 740) / (FINISH_X - 740));
+        return 355 + t * (255 - 355);
+      }
+      return 355;
+    }
+
+    function update(dt) {
+      if (raceOver) return;
+
+      timer += dt;
+      timerEl.textContent = timer.toFixed(1) + 's';
+
+      // Player speed: slower on long detour, faster on short straight
+      let pSpeed = playerTrain.baseSpeed;
+      for (const j of junctions) {
+        if (playerTrain.x >= j.x && playerTrain.x <= j.mergeX && j.mode === 'long') {
+          pSpeed *= 0.62;
+        }
+      }
+
+      const prevPX = playerTrain.x;
+      const prevPY = playerTrain.y;
+      playerTrain.x += pSpeed * dt;
+      playerTrain.y = getBlueTrackY(playerTrain.x);
+      playerTrain.angle = Math.atan2(playerTrain.y - prevPY, playerTrain.x - prevPX);
+
+      const prevRX = rivalTrain.x;
+      const prevRY = rivalTrain.y;
+      rivalTrain.x += rivalTrain.baseSpeed * dt;
+      rivalTrain.y = getRedTrackY(rivalTrain.x);
+      rivalTrain.angle = Math.atan2(rivalTrain.y - prevRY, rivalTrain.x - prevRX);
+
+      if (playerTrain.x >= FINISH_X || rivalTrain.x >= FINISH_X) {
+        raceOver = true;
+        if (playerTrain.x >= FINISH_X && rivalTrain.x < FINISH_X) {
+          winner = 'BLUE';
+          const bonus = Math.max(10, Math.round(100 - timer * 8));
+          score += bonus;
+          scoreEl.textContent = score;
+        } else if (rivalTrain.x >= FINISH_X && playerTrain.x < FINISH_X) {
+          winner = 'RED';
+        } else {
+          winner = playerTrain.x >= rivalTrain.x ? 'BLUE' : 'RED';
+          if (winner === 'BLUE') {
+            score += 50;
+            scoreEl.textContent = score;
+          }
+        }
+      }
+    }
+
+    function drawTrackPath(points, color, width = 8, dashed = false) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (dashed) ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      points.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt[0], pt[1]);
+        else ctx.lineTo(pt[0], pt[1]);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawTracks() {
+      // Shared finish stripe
+      const stripeX = FINISH_X;
+      const stripeTop = 195;
+      const stripeH = 120;
+      const sq = 12;
+      for (let y = stripeTop; y < stripeTop + stripeH; y += sq) {
+        for (let c = 0; c < 2; c++) {
+          ctx.fillStyle = ((Math.floor((y - stripeTop) / sq) + c) % 2 === 0) ? '#ffffff' : '#111827';
+          ctx.fillRect(stripeX + c * sq - sq, y, sq, sq);
+        }
+      }
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 12px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText('FINISH', stripeX, stripeTop - 10);
+
+      // Red track (rival)
+      const redPts = [];
+      for (let x = 40; x <= FINISH_X + 20; x += 10) {
+        redPts.push([x, getRedTrackY(x)]);
+      }
+      drawTrackPath(redPts, '#7f1d1d', 12);
+      drawTrackPath(redPts, '#ef4444', 5);
+
+      // Blue track base segments
+      drawTrackPath([[40, 155], [junctions[0].x, 155]], '#1e3a8a', 12);
+      drawTrackPath([[40, 155], [junctions[0].x, 155]], '#3b82f6', 5);
+
+      drawTrackPath([[junctions[0].mergeX, 155], [junctions[1].x, 155]], '#1e3a8a', 12);
+      drawTrackPath([[junctions[0].mergeX, 155], [junctions[1].x, 155]], '#3b82f6', 5);
+
+      const blueEndPts = [];
+      for (let x = junctions[1].mergeX; x <= FINISH_X + 20; x += 10) {
+        blueEndPts.push([x, getBlueTrackY(x)]);
+      }
+      drawTrackPath(blueEndPts, '#1e3a8a', 12);
+      drawTrackPath(blueEndPts, '#3b82f6', 5);
+
+      // Draw both branches for each blue junction
+      for (const j of junctions) {
+        const shortPts = [[j.x, j.y], [j.mergeX, j.y]];
+        const longPts = [];
+        for (let x = j.x; x <= j.mergeX; x += 8) {
+          const t = (x - j.x) / (j.mergeX - j.x);
+          longPts.push([x, j.y - Math.sin(t * Math.PI) * 75]);
+        }
+
+        // Inactive branch dim, active branch bright blue
+        if (j.mode === 'short') {
+          drawTrackPath(longPts, '#1e293b', 6, true);
+          drawTrackPath(shortPts, '#1e3a8a', 12);
+          drawTrackPath(shortPts, '#60a5fa', 6);
+        } else {
+          drawTrackPath(shortPts, '#1e293b', 6, true);
+          drawTrackPath(longPts, '#1e3a8a', 12);
+          drawTrackPath(longPts, '#60a5fa', 6);
+        }
+
+        // Junction switch node
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(j.x, j.y, 18, 0, Math.PI * 2);
+        ctx.fillStyle = j.mode === 'short' ? '#2563eb' : '#0f172a';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#60a5fa';
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 11px system-ui';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(j.label, j.x, j.y);
+
+        ctx.fillStyle = j.mode === 'short' ? '#93c5fd' : '#fbbf24';
+        ctx.font = 'bold 12px system-ui';
+        ctx.fillText(j.mode.toUpperCase(), j.x, j.y + 30);
+        ctx.restore();
+      }
+    }
+
+    function drawTrain(train, label) {
+      ctx.save();
+      ctx.translate(train.x, train.y);
+      ctx.rotate(train.angle);
+
+      // Train body
+      ctx.fillStyle = train.color;
+      ctx.strokeStyle = train.accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(-22, -12, 44, 24, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      // Windshield
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(10, -8, 8, 16);
+
+      // Label
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px system-ui';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, -5, 0);
+
+      ctx.restore();
+    }
+
+    function drawOverlay() {
+      if (!raceOver) return;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.fillStyle = winner === 'BLUE' ? '#60a5fa' : '#f87171';
+      ctx.font = 'bold 40px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(winner === 'BLUE' ? 'BLUE TRAIN WINS!' : 'RED RIVAL WINS!', W / 2, H / 2 - 16);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '18px system-ui';
+      ctx.fillText(`Time: ${timer.toFixed(1)}s  •  Click Restart or press R`, W / 2, H / 2 + 24);
+      ctx.restore();
+    }
+
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      update(dt);
+
+      ctx.clearRect(0, 0, W, H);
+      drawTracks();
+      drawTrain(rivalTrain, 'RED');
+      drawTrain(playerTrain, 'YOU');
+      drawOverlay();
+
+      requestAnimationFrame(loop);
+    }
+
+    canvas.addEventListener('click', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = W / rect.width;
+      const scaleY = H / rect.height;
+      const mx = (e.clientX - rect.left) * scaleX;
+      const my = (e.clientY - rect.top) * scaleY;
+
+      junctions.forEach((j, idx) => {
+        const dist = Math.hypot(mx - j.x, my - j.y);
+        if (dist <= 32) {
+          toggleJunction(idx);
+        }
+      });
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === '1') toggleJunction(0);
+      else if (e.key === '2') toggleJunction(1);
+      else if (e.key.toLowerCase() === 'r') resetRace(true);
+    });
+
+    restartBtn.addEventListener('click', () => resetRace(true));
+
+    resetRace(false);
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
